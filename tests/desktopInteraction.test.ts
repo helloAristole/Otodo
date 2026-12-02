@@ -59,7 +59,32 @@ test("background opacity changes panel alphas without recoloring text", () => {
   assert.match(styles, /--surface-strong:\s*rgba\(255,\s*255,\s*255,\s*var\(--bg-surface-strong-alpha\)\)/);
   assert.match(styles, /\.collapsed-bar\s*\{[^}]*background:\s*var\(--chrome\)/s);
   assert.match(styles, /--ink:\s*#1f1f1f/);
+  assert.match(styles, /\.settings-label\s*\{[^}]*white-space:\s*nowrap/s);
+  assert.match(styles, /\.settings-opacity-value\s*\{[^}]*width:\s*36px/s);
   assert.doesNotMatch(appSource, /--ink[^;]*backgroundOpacity/);
+});
+
+test("search box has a clear button while text is present", () => {
+  const fieldStart = appSource.indexOf('className="search-field"');
+  const fieldEnd = appSource.indexOf("search.trim()", fieldStart);
+  const field = appSource.slice(fieldStart, fieldEnd);
+
+  assert.ok(fieldStart >= 0 && fieldEnd > fieldStart);
+  assert.match(field, /search && \(/);
+  assert.match(field, /aria-label="清空搜索"/);
+  assert.match(field, /setSearch\(""\)/);
+});
+
+test("search results stay attached to the search box", () => {
+  const wrapStart = appSource.indexOf('className={`search-wrap');
+  const wrapEnd = appSource.indexOf('<button className={`lock-btn', wrapStart);
+  const styles = readFileSync(resolve(repositoryRoot, "src", "styles.css"), "utf8");
+  const resultsRule = styles.slice(styles.indexOf(".search-results {"), styles.indexOf(".search-result {"));
+
+  assert.ok(wrapStart >= 0 && wrapEnd > wrapStart);
+  assert.match(appSource.slice(wrapStart, wrapEnd), /className="search-results"/);
+  assert.match(resultsRule, /left:\s*0/);
+  assert.doesNotMatch(resultsRule, /right:\s*12px/);
 });
 
 test("updates are checked only from the settings button", () => {

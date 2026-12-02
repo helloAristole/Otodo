@@ -1,6 +1,6 @@
 [package]
 name = "otodo"
-version = "0.1.28"
+version = "0.1.29"
 description = "Otodo - 桌面日历待办"
 edition = "2021"
 

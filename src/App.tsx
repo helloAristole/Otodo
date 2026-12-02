@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from "react";
-import { initDb, getDataDir, getTodos, addTodo, updateTodo, toggleTodo, deleteTodo, restoreTodo, hideWindow, showWindow, reorderTodos, moveTodo, rollOverTodos, sendDueNotification, IS_TAURI, getPomodoro, togglePomodoro, resetPomodoro, setPomodoroDurations, IDLE_POMO, type PomoSnap } from "./api";
+import { initDb, getDataDir, getTodos, addTodo, updateTodo, toggleTodo, deleteTodo, restoreTodo, hideWindow, showWindow, reorderTodos, moveTodo, rollOverTodos, IS_TAURI, getPomodoro, togglePomodoro, resetPomodoro, setPomodoroDurations, IDLE_POMO, type PomoSnap } from "./api";
 import solarLunar from "solarlunar";
 import { zh as chrono } from "chrono-node";
 import type { Todo, RepeatVal } from "./types";
@@ -24,13 +24,6 @@ import {
   type DeleteUndoState,
   type StartupWindowSizeAction,
 } from "./desktopState";
-import {
-  collectNotificationCandidates,
-  getNotificationHistoryRetentionDay,
-  loadNotificationHistory,
-  pruneAndPersistNotificationHistory,
-  recordSuccessfulNotification,
-} from "./notificationLogic";
 import {
   advanceUpdateDownload,
   createUpdateDownload,
@@ -66,8 +59,6 @@ type AppSettings = {
   expandedH?: number;
   pomoFocusMin?: number;
   pomoBreakMin?: number;
-  dueReminders?: boolean;
-  notificationPrompted?: boolean;
 };
 
 function clampPomoMin(n: unknown, min: number, max: number, fallback: number): number {
@@ -104,8 +95,6 @@ function persistSettings(partial: AppSettings) {
             expandedH: next.expandedH ?? EXPANDED_H,
             pomoFocusMin: clampPomoMin(next.pomoFocusMin, 1, 180, 25),
             pomoBreakMin: clampPomoMin(next.pomoBreakMin, 1, 60, 5),
-            dueReminders: !!next.dueReminders,
-            notificationPrompted: !!next.notificationPrompted,
           },
         })
       )
@@ -141,8 +130,6 @@ function settingsFromRust(raw: Record<string, unknown>): AppSettings {
           : undefined,
     pomoFocusMin: clampPomoMin(raw.pomo_focus_min ?? raw.pomoFocusMin, 1, 180, 25),
     pomoBreakMin: clampPomoMin(raw.pomo_break_min ?? raw.pomoBreakMin, 1, 60, 5),
-    dueReminders: !!(raw.due_reminders ?? raw.dueReminders),
-    notificationPrompted: !!(raw.notification_prompted ?? raw.notificationPrompted),
   };
 }
 
@@ -505,7 +492,6 @@ export default function App() {
   ); // 未完成顺延到次日（默认开启）
   const [pomoFocusMin, setPomoFocusMin] = useState(() => clampPomoMin(saved.pomoFocusMin, 1, 180, 25));
   const [pomoBreakMin, setPomoBreakMin] = useState(() => clampPomoMin(saved.pomoBreakMin, 1, 60, 5));
-  const [dueReminders, setDueReminders] = useState(() => !!saved.dueReminders);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>("idle");
@@ -513,8 +499,6 @@ export default function App() {
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadState>(
     createUpdateDownload,
   );
-  const dueRemindersRef = useRef(dueReminders);
-  const notificationPromptedRef = useRef(!!saved.notificationPrompted);
   const rollOverRef = useRef(rollOver); // 始终持有最新顺延开关，供定时器同步读取
   const expandedSizeRef = useRef({
     w: typeof saved.expandedW === "number" && saved.expandedW > 200 ? saved.expandedW : EXPANDED_W,
@@ -701,11 +685,6 @@ export default function App() {
         if (s.view === "day" || s.view === "week" || s.view === "month") setView(s.view);
         if (typeof s.expandedW === "number" && s.expandedW > 200) expandedSizeRef.current.w = s.expandedW;
         if (typeof s.expandedH === "number" && s.expandedH > 120) expandedSizeRef.current.h = s.expandedH;
-        if (typeof s.dueReminders === "boolean") {
-          setDueReminders(s.dueReminders);
-          dueRemindersRef.current = s.dueReminders;
-        }
-        notificationPromptedRef.current = !!s.notificationPrompted;
         try {
           localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...loadSettings(), ...s }));
         } catch { /* ignore */ }
@@ -725,8 +704,6 @@ export default function App() {
           expandedH: expandedSizeRef.current.h,
           pomoFocusMin,
           pomoBreakMin,
-          dueReminders,
-          notificationPrompted: notificationPromptedRef.current,
         });
         await runRollover();
       }
@@ -744,133 +721,6 @@ export default function App() {
       setPomoBreakMin(pomo.snap.break_min);
     }
   }, [pomo.snap.focus_min, pomo.snap.break_min]);
-
-  // todos 最新值的引用，供通知检查读取
-  const todosRef = useRef(todos);
-  useEffect(() => { todosRef.current = todos; }, [todos]);
-
-  const notifiedInstancesRef = useRef(
-    loadNotificationHistory(
-      localStorage,
-      getNotificationHistoryRetentionDay(new Date()),
-    ),
-  );
-  const notificationCheckRunningRef = useRef(false);
-
-  const persistReminderSetting = useCallback((
-    enabled: boolean,
-    prompted: boolean,
-  ) => {
-    dueRemindersRef.current = enabled;
-    notificationPromptedRef.current = prompted;
-    setDueReminders(enabled);
-    persistSettings({
-      dueReminders: enabled,
-      notificationPrompted: prompted,
-    });
-  }, []);
-
-  // 创建带时间待办时只自动尝试一次；设置开关属于用户明确操作，可再次尝试。
-  const requestDueReminderPermission = useCallback(async (explicitRetry: boolean) => {
-    if (!IS_TAURI) return;
-    if (!explicitRetry && notificationPromptedRef.current) return;
-
-    const prompted = true;
-    notificationPromptedRef.current = prompted;
-    persistSettings({ notificationPrompted: prompted });
-    try {
-      const { isPermissionGranted, requestPermission } =
-        await import("@tauri-apps/plugin-notification");
-      let granted = await isPermissionGranted();
-      if (!granted) {
-        granted = (await requestPermission()) === "granted";
-      }
-      persistReminderSetting(granted, prompted);
-    } catch (error) {
-      persistReminderSetting(false, prompted);
-      showError("启用到期提醒", error);
-    }
-  }, [persistReminderSetting, showError]);
-
-  // 权限检查不会触发请求；发送成功后才写入持久化去重键。
-  const checkDueNotifications = useCallback(async (includeGracePeriod = false) => {
-    if (!IS_TAURI || !dueRemindersRef.current || notificationCheckRunningRef.current) return;
-    notificationCheckRunningRef.current = true;
-    try {
-      const { isPermissionGranted } =
-        await import("@tauri-apps/plugin-notification");
-      if (!(await isPermissionGranted())) return;
-
-      const now = new Date();
-      const cleanup = pruneAndPersistNotificationHistory(
-        notifiedInstancesRef.current,
-        getNotificationHistoryRetentionDay(now),
-        localStorage,
-      );
-      notifiedInstancesRef.current = cleanup.sentKeys;
-      if (!cleanup.persisted) {
-        showError("清理提醒记录", "本地存储不可用");
-      }
-
-      const candidates = collectNotificationCandidates(
-        todosRef.current,
-        now,
-        cleanup.sentKeys,
-        includeGracePeriod,
-      );
-      for (const candidate of candidates) {
-        try {
-          await sendDueNotification(
-            candidate.dueAt < now ? "待办刚刚到期" : "待办即将到期",
-            `${candidate.todo.title} · ${candidate.dueAt.toLocaleTimeString("zh-CN", {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}`,
-          );
-        } catch (error) {
-          showError("发送通知", error);
-          continue;
-        }
-
-        const recorded = recordSuccessfulNotification(
-            notifiedInstancesRef.current,
-            candidate,
-            localStorage,
-          );
-        notifiedInstancesRef.current = recorded.sentKeys;
-        if (!recorded.persisted) {
-          showError(
-            "提醒已发送但记录保存",
-            "本地存储不可用，本次会话不会重复提醒",
-          );
-        }
-      }
-    } catch (error) {
-      showError("检查通知", error);
-    } finally {
-      notificationCheckRunningRef.current = false;
-    }
-  }, [showError]);
-
-  useEffect(() => { void checkDueNotifications(false); }, [todos, dueReminders, checkDueNotifications]);
-
-  useEffect(() => {
-    const id = setInterval(() => {
-      void checkDueNotifications(false);
-    }, 15 * 1000);
-    const checkAfterResume = () => {
-      if (document.visibilityState === "visible") {
-        void checkDueNotifications(true);
-      }
-    };
-    document.addEventListener("visibilitychange", checkAfterResume);
-    window.addEventListener("focus", checkAfterResume);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", checkAfterResume);
-      window.removeEventListener("focus", checkAfterResume);
-    };
-  }, [checkDueNotifications]);
 
   // 跨天：顺延未完成待办，并把仍停在「昨天」的焦点切到今天
   const lastTodayRef = useRef(ymd(new Date()));
@@ -1224,9 +1074,6 @@ export default function App() {
         repeat: newRepeat,
         repeat_until: newRepeatUntil,
       });
-      if (dueAt) {
-        void requestDueReminderPermission(false);
-      }
     } catch (err) {
       console.error("[Otodo] 新建待办失败:", err);
       showError("新建待办", err);
@@ -1449,17 +1296,62 @@ export default function App() {
               <IconSearch />
             </button>
             {(searchOpen || search) && (
-              <input
-                ref={searchInputRef}
-                className="search-input"
-                placeholder="搜索待办"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") { setSearch(""); setSearchOpen(false); }
-                }}
-                onMouseDown={(e) => e.stopPropagation()}
-              />
+              <div className="search-field">
+                <input
+                  ref={searchInputRef}
+                  className="search-input"
+                  placeholder="搜索待办"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") { setSearch(""); setSearchOpen(false); }
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                />
+                {search && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    aria-label="清空搜索"
+                    title="清空"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onClick={() => {
+                      setSearch("");
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <IconClose />
+                  </button>
+                )}
+              </div>
+            )}
+            {search.trim() && (
+              <div className="search-results" onMouseDown={(e) => e.stopPropagation()}>
+                {todos
+                  .filter((t) => t.title.toLowerCase().includes(search.trim().toLowerCase()))
+                  .map((t) => (
+                    <div
+                      key={t.id}
+                      className="search-result"
+                      onClick={() => {
+                        const day = todoDayKey(t);
+                        setCursor(parseKey(day));
+                        setView("day");
+                        setSearch("");
+                        setSearchOpen(false);
+                      }}
+                    >
+                      <span className="search-result-title">{t.title}</span>
+                      <span className="search-result-date">{todoDayKey(t)}</span>
+                    </div>
+                  ))}
+                {todos.filter((t) => t.title.toLowerCase().includes(search.trim().toLowerCase())).length === 0 && (
+                  <div className="search-empty">无匹配</div>
+                )}
+              </div>
             )}
           </div>
           <button className={`lock-btn ${locked ? "active" : ""}`} aria-label={locked ? "解除窗口位置锁定" : "锁定窗口位置"} title={locked ? "解除锁定：可再次拖动窗口" : "锁定位置：禁止拖动窗口"} onClick={toggleLock}><IconLock locked={locked} /></button>
@@ -1504,7 +1396,7 @@ export default function App() {
                         setBackgroundOpacity(clampBackgroundOpacity(event.target.value));
                       }}
                     />
-                    <span className="settings-num-unit">{backgroundOpacity}%</span>
+                    <span className="settings-num-unit settings-opacity-value">{backgroundOpacity}%</span>
                   </span>
                 </div>
                 <div className="settings-row">
@@ -1517,24 +1409,6 @@ export default function App() {
                     onClick={toggleRollOver}
                   >
                     {rollOver ? "开" : "关"}
-                  </button>
-                </div>
-                <div className="settings-row">
-                  <span className="settings-label" title="仅提醒未来 30 分钟内到期的带时间待办">到期提醒</span>
-                  <button
-                    className={`toggle ${dueReminders ? "on" : ""}`}
-                    role="switch"
-                    aria-checked={dueReminders}
-                    aria-label="到期提醒"
-                    onClick={() => {
-                      if (dueReminders) {
-                        persistReminderSetting(false, notificationPromptedRef.current);
-                        return;
-                      }
-                      void requestDueReminderPermission(true);
-                    }}
-                  >
-                    {dueReminders ? "开" : "关"}
                   </button>
                 </div>
                 <div className="settings-row">
@@ -1593,27 +1467,6 @@ export default function App() {
           <button className="close-btn" aria-label="关闭到托盘" title="关闭（最小化到托盘）" onClick={() => hideWindow()}><IconClose /></button>
         </div>
       </header>
-
-      {/* 全局搜索结果面板（Bug 10：缺失的搜索能力） */}
-      {search.trim() && (
-        <div className="search-results">
-          {todos
-            .filter((t) => t.title.toLowerCase().includes(search.trim().toLowerCase()))
-            .map((t) => (
-              <div
-                key={t.id}
-                className="search-result"
-                onClick={() => { const k = todoDayKey(t); setCursor(parseKey(k)); setView("day"); setSearch(""); }}
-              >
-                <span className="search-result-title">{t.title}</span>
-                <span className="search-result-date">{todoDayKey(t)}</span>
-              </div>
-            ))}
-          {todos.filter((t) => t.title.toLowerCase().includes(search.trim().toLowerCase())).length === 0 && (
-            <div className="search-empty">无匹配</div>
-          )}
-        </div>
-      )}
 
       {/* ====== 日视图 / 周视图 ====== */}
       {(view === "day" || view === "week") && (
