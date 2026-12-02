@@ -46,6 +46,22 @@ test("update dialog does not render release notes", () => {
   assert.doesNotMatch(appSource, /本次更新暂无详细说明/);
 });
 
+test("background opacity changes panel alphas without recoloring text", () => {
+  const styles = readFileSync(resolve(repositoryRoot, "src", "styles.css"), "utf8");
+
+  assert.match(appSource, /背景透明度/);
+  assert.match(appSource, /type="range"/);
+  assert.match(appSource, /min=\{15\}/);
+  assert.match(appSource, /max=\{100\}/);
+  assert.match(appSource, /backgroundAlphas\(backgroundOpacity\)/);
+  assert.match(styles, /--chrome:\s*rgba\(255,\s*255,\s*255,\s*var\(--bg-chrome-alpha\)\)/);
+  assert.match(styles, /--surface:\s*rgba\(255,\s*255,\s*255,\s*var\(--bg-surface-alpha\)\)/);
+  assert.match(styles, /--surface-strong:\s*rgba\(255,\s*255,\s*255,\s*var\(--bg-surface-strong-alpha\)\)/);
+  assert.match(styles, /\.collapsed-bar\s*\{[^}]*background:\s*var\(--chrome\)/s);
+  assert.match(styles, /--ink:\s*#1f1f1f/);
+  assert.doesNotMatch(appSource, /--ink[^;]*backgroundOpacity/);
+});
+
 test("updates are checked only from the settings button", () => {
   const invocations = appSource.match(/\bcheckForUpdates\(\)/g) ?? [];
 

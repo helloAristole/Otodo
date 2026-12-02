@@ -598,10 +598,16 @@ struct UiSettings {
     notification_prompted: bool,
     #[serde(default)]
     close_hint_shown: bool,
+    #[serde(default = "default_background_opacity")]
+    background_opacity: u8,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_background_opacity() -> u8 {
+    100
 }
 
 fn clamp_mins(v: u32, lo: u32, hi: u32, fallback: u32) -> u32 {
@@ -615,7 +621,32 @@ fn clamp_mins(v: u32, lo: u32, hi: u32, fallback: u32) -> u32 {
 fn normalize_ui_settings(mut s: UiSettings) -> UiSettings {
     s.pomo_focus_min = clamp_mins(s.pomo_focus_min, 1, 180, 25);
     s.pomo_break_min = clamp_mins(s.pomo_break_min, 1, 60, 5);
+    s.background_opacity = s.background_opacity.clamp(15, 100);
     s
+}
+
+#[cfg(test)]
+mod ui_settings_tests {
+    use super::{default_ui_settings, normalize_ui_settings, UiSettings};
+
+    #[test]
+    fn missing_background_opacity_defaults_to_current_appearance() {
+        let settings: UiSettings = serde_json::from_str("{}").expect("空设置应能解析");
+        let settings = normalize_ui_settings(settings);
+        assert_eq!(settings.background_opacity, 100);
+        assert_eq!(default_ui_settings().background_opacity, 100);
+    }
+
+    #[test]
+    fn background_opacity_is_clamped_to_the_slider_range() {
+        let mut low = default_ui_settings();
+        low.background_opacity = 14;
+        assert_eq!(normalize_ui_settings(low).background_opacity, 15);
+
+        let mut high = default_ui_settings();
+        high.background_opacity = 101;
+        assert_eq!(normalize_ui_settings(high).background_opacity, 100);
+    }
 }
 
 fn ui_settings_path(app: &AppHandle) -> Option<PathBuf> {
@@ -629,6 +660,7 @@ fn default_ui_settings() -> UiSettings {
         roll_over: true,
         pomo_focus_min: 25,
         pomo_break_min: 5,
+        background_opacity: default_background_opacity(),
         ..UiSettings::default()
     }
 }

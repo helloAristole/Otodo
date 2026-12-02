@@ -38,6 +38,7 @@ import {
   type UpdateDownloadState,
 } from "./updateLogic";
 import type { Update } from "@tauri-apps/plugin-updater";
+import { backgroundAlphas, clampBackgroundOpacity } from "./backgroundOpacity";
 
 // ---- 常量 ----
 type View = CalendarView;
@@ -56,6 +57,7 @@ const MIN_WINDOW_W = 360;
 
 type AppSettings = {
   alwaysOnTop?: boolean;
+  backgroundOpacity?: number;
   rollOver?: boolean;
   collapsed?: boolean;
   locked?: boolean;
@@ -93,6 +95,7 @@ function persistSettings(partial: AppSettings) {
         invoke("save_ui_settings", {
           settings: {
             alwaysOnTop: !!next.alwaysOnTop,
+            backgroundOpacity: clampBackgroundOpacity(next.backgroundOpacity),
             rollOver: typeof next.rollOver === "boolean" ? next.rollOver : true,
             collapsed: !!next.collapsed,
             locked: !!next.locked,
@@ -114,6 +117,7 @@ function persistSettings(partial: AppSettings) {
 function settingsFromRust(raw: Record<string, unknown>): AppSettings {
   return {
     alwaysOnTop: !!raw.always_on_top || !!raw.alwaysOnTop,
+    backgroundOpacity: clampBackgroundOpacity(raw.backgroundOpacity ?? raw.background_opacity),
     rollOver:
       typeof raw.roll_over === "boolean"
         ? (raw.roll_over as boolean)
@@ -493,6 +497,9 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => !!saved.collapsed);
   const [locked, setLocked] = useState(() => !!saved.locked); // FR-16 锁定位置
   const [alwaysOnTop, setAlwaysOnTop] = useState(() => !!saved.alwaysOnTop); // 窗口置顶
+  const [backgroundOpacity, setBackgroundOpacity] = useState(() =>
+    clampBackgroundOpacity(saved.backgroundOpacity)
+  );
   const [rollOver, setRollOver] = useState<boolean>(() =>
     typeof saved.rollOver === "boolean" ? saved.rollOver : true
   ); // 未完成顺延到次日（默认开启）
@@ -685,6 +692,7 @@ export default function App() {
         const s = settingsFromRust(raw);
         if (typeof s.locked === "boolean") setLocked(s.locked);
         if (typeof s.alwaysOnTop === "boolean") setAlwaysOnTop(s.alwaysOnTop);
+        setBackgroundOpacity(clampBackgroundOpacity(s.backgroundOpacity));
         if (typeof s.rollOver === "boolean") {
           setRollOver(s.rollOver);
           rollOverRef.current = s.rollOver;
@@ -708,6 +716,7 @@ export default function App() {
         settingsReady.current = true;
         persistSettings({
           alwaysOnTop,
+          backgroundOpacity,
           rollOver,
           collapsed,
           locked,
@@ -907,6 +916,7 @@ export default function App() {
     if (!settingsReady.current) return;
     persistSettings({
       alwaysOnTop,
+      backgroundOpacity,
       rollOver,
       collapsed,
       locked,
@@ -914,7 +924,15 @@ export default function App() {
       expandedW: expandedSizeRef.current.w,
       expandedH: expandedSizeRef.current.h,
     });
-  }, [alwaysOnTop, rollOver, collapsed, locked, view]);
+  }, [alwaysOnTop, backgroundOpacity, rollOver, collapsed, locked, view]);
+
+  useEffect(() => {
+    const alphas = backgroundAlphas(backgroundOpacity);
+    const root = document.documentElement;
+    root.style.setProperty("--bg-chrome-alpha", String(alphas.chrome));
+    root.style.setProperty("--bg-surface-alpha", String(alphas.surface));
+    root.style.setProperty("--bg-surface-strong-alpha", String(alphas.surfaceStrong));
+  }, [backgroundOpacity]);
 
   const startupScreen = getStartupScreen(loading, initializationError);
   const startupWindowStateRef = useRef({
@@ -1471,6 +1489,23 @@ export default function App() {
                   >
                     {alwaysOnTop ? "开" : "关"}
                   </button>
+                </div>
+                <div className="settings-row">
+                  <span className="settings-label">背景透明度</span>
+                  <span className="settings-opacity">
+                    <input
+                      type="range"
+                      min={15}
+                      max={100}
+                      step={1}
+                      value={backgroundOpacity}
+                      aria-label="背景透明度"
+                      onChange={(event) => {
+                        setBackgroundOpacity(clampBackgroundOpacity(event.target.value));
+                      }}
+                    />
+                    <span className="settings-num-unit">{backgroundOpacity}%</span>
+                  </span>
                 </div>
                 <div className="settings-row">
                   <span className="settings-label" title="未完成的「不重复」待办会在次日自动移到当天">未完成顺延</span>
