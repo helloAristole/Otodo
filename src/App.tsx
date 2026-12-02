@@ -883,6 +883,24 @@ export default function App() {
     return () => document.removeEventListener("mousedown", close);
   }, [settingsOpen]);
 
+  // 输入框没有文字时才收起。已经输入的关键字在点到外面后仍然保留。
+  useEffect(() => {
+    if (!searchOpen && !search) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(".search-wrap")) return;
+      const text = searchInputRef.current?.value ?? "";
+      if (text.trim() !== "") return;
+      setSearch("");
+      setSearchOpen(false);
+    };
+    const timer = window.setTimeout(() => document.addEventListener("mousedown", close), 0);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mousedown", close);
+    };
+  }, [searchOpen, search]);
+
   useEffect(() => {
     const unlistens: Array<() => void> = [];
     let active = true;
@@ -1302,7 +1320,11 @@ export default function App() {
                   className="search-input"
                   placeholder="搜索待办"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setSearch(value);
+                    if (value.trim() === "") setSearchOpen(false);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") { setSearch(""); setSearchOpen(false); }
                   }}
@@ -1320,7 +1342,7 @@ export default function App() {
                     }}
                     onClick={() => {
                       setSearch("");
-                      searchInputRef.current?.focus();
+                      setSearchOpen(false);
                     }}
                   >
                     <IconClose />

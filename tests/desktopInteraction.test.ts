@@ -64,6 +64,17 @@ test("background opacity changes panel alphas without recoloring text", () => {
   assert.doesNotMatch(appSource, /--ink[^;]*backgroundOpacity/);
 });
 
+test("an empty search box closes and typed text stays open", () => {
+  const effectStart = appSource.indexOf("输入框没有文字时才收起");
+  const effectEnd = appSource.indexOf("const unlistens", effectStart);
+  const effect = appSource.slice(effectStart, effectEnd);
+
+  assert.ok(effectStart >= 0 && effectEnd > effectStart);
+  assert.match(effect, /text\.trim\(\) !== ""/);
+  assert.match(effect, /setSearchOpen\(false\)/);
+  assert.match(appSource, /if \(value\.trim\(\) === ""\) setSearchOpen\(false\)/);
+});
+
 test("search box has a clear button while text is present", () => {
   const fieldStart = appSource.indexOf('className="search-field"');
   const fieldEnd = appSource.indexOf("search.trim()", fieldStart);
